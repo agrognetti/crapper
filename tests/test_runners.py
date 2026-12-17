@@ -5,6 +5,8 @@ import pytest
 
 from crapper.discover import is_test_file
 from crapper.runners import (
+    kotlin_modules,
+    kover_command,
     PackageJsonError,
     _clean_clojure,
     _clean_dir,
@@ -691,3 +693,70 @@ def test_python_and_rust_reports_are_created_again(tmp_path, monkeypatch, capsys
 def test_a_successful_custom_coverage_command_is_quiet(tmp_path, capsys):
     assert run_coverage(tmp_path, [], "true") == 0
     assert "exited" not in capsys.readouterr().err
+
+
+
+
+def test_kotlin_module_is_the_nearest_gradle_build(tmp_path):
+    _write(tmp_path, "app/settings.gradle.kts", 'rootProject.name = "app"\n')
+    _write(tmp_path, "legacy/settings.gradle", "rootProject.name = 'legacy'\n")
+    kts = _write(tmp_path, "app/shared/src/commonMain/kotlin/A.kt", "fun a() {}\n")
+    groovy = _write(tmp_path, "legacy/src/main/kotlin/B.kt", "fun b() {}\n")
+    assert kotlin_modules(tmp_path, [kts, groovy]) == [
+        (tmp_path / "app").resolve(),
+        (tmp_path / "legacy").resolve(),
+    ]
+
+
+def test_kover_command_prefers_the_gradle_wrapper(tmp_path):
+    script = tmp_path / "kover.init.gradle"
+    assert kover_command(tmp_path, script) == ["gradle", "--init-script", str(script), "koverXmlReport"]
+    wrapper = tmp_path / "gradlew"
+    wrapper.write_text("", encoding="utf-8")
+    assert kover_command(tmp_path, script)[0] == str(wrapper)
+
+
+def _kotlin_project(tmp_path):
+    _write(tmp_path, "settings.gradle.kts", 'rootProject.name = "app"\n')
+    return _write(tmp_path, "src/main/kotlin/A.kt", "fun a() {}\n")
+
+
+def test_kotlin_runs_kover_through_an_init_script_without_editing_the_build(tmp_path, monkeypatch):
+    source = _kotlin_project(tmp_path)
+    build = (tmp_path / "build.gradle.kts")
+    build.write_text("// untouched\n", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr("crapper.runners.run_shell", lambda command, cwd: seen.append((command, cwd)) or 0)
+    run_coverage(tmp_path, [source], None)
+    command, cwd = seen[0]
+    assert cwd == tmp_path.resolve()
+    assert command[-1] == "koverXmlReport"
+    script = Path(command[command.index("--init-script") + 1])
+    text = script.read_text(encoding="utf-8")
+    assert "kover-gradle-plugin:0.9.11" in text
+    assert "KoverGradlePlugin" in text
+    assert build.read_text(encoding="utf-8") == "// untouched\n"
+
+
+def test_stale_kover_reports_are_removed_before_a_run(tmp_path, monkeypatch):
+    source = _kotlin_project(tmp_path)
+    stale = tmp_path / "shared" / "build" / "reports" / "kover" / "report.xml"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("old", encoding="utf-8")
+    monkeypatch.setattr("crapper.runners.run_shell", lambda *_args: 1)
+    run_coverage(tmp_path, [source], None)
+    assert not stale.exists()
+
+
+def test_failed_kover_run_scores_zero(tmp_path, monkeypatch, capsys):
+    source = _kotlin_project(tmp_path)
+    monkeypatch.setattr("crapper.runners.run_shell", lambda *_args: 1)
+    run_coverage(tmp_path, [source], None)
+    assert "Kotlin coverage will score 0%" in capsys.readouterr().err
+
+
+def test_kotlin_without_a_gradle_build_is_skipped(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("crapper.runners.run_shell", lambda *_args: 0)
+    source = _write(tmp_path, "src/A.kt", "fun a() {}\n")
+    run_coverage(tmp_path, [source], None)
+    assert "No settings.gradle; skipping Kotlin coverage" in capsys.readouterr().err

@@ -402,3 +402,25 @@ def test_rust_relative_path_and_a_trait_method(tmp_path):
     path = tmp_path / "src" / "lib.rs"
     functions = rust_functions(source, str(path), str(tmp_path))
     assert [(fn.namespace, fn.name) for fn in functions] == [("demo", "draw")]
+
+
+def test_swift_and_kotlin_walk_skips_dependency_and_test_trees(tmp_path):
+    kept = [
+        tmp_path / "iosApp" / "iosApp" / "View.swift",
+        tmp_path / "shared" / "src" / "commonMain" / "kotlin" / "A.kt",
+    ]
+    dropped = [
+        tmp_path / "iosApp" / "Pods" / "Lib" / "Lib.swift",
+        tmp_path / "Carthage" / "Checkouts" / "Lib.swift",
+        tmp_path / "DerivedData" / "Gen.swift",
+        tmp_path / ".build" / "checkouts" / "Lib.swift",
+        tmp_path / "iosApp" / "iosAppTests" / "ViewTests.swift",
+        tmp_path / "shared" / "src" / "commonTest" / "kotlin" / "ATest.kt",
+        tmp_path / "shared" / "build.gradle.kts",
+    ]
+    for path in [*kept, *dropped]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fun f() {}\n", encoding="utf-8")
+    assert iter_source_files([tmp_path]) == sorted(
+        (path.resolve() for path in kept), key=lambda path: path.as_posix()
+    )

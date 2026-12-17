@@ -5,6 +5,7 @@ from crapper.coverage import (
     parse_form_coverage,
     parse_go_profile,
     parse_jacoco_index,
+    parse_jacoco_lines,
     parse_lcov,
 )
 from crapper.model import Function
@@ -223,3 +224,60 @@ def test_go_coverage_falls_back_to_the_path_without_a_module_name(tmp_path):
     assert load_bundle(tmp_path).percent_for(scored) == 100.0
     (tmp_path / "go.mod").write_text("go 1.21\n", encoding="utf-8")
     assert load_bundle(tmp_path).percent_for(scored) == 100.0
+
+
+_KOVER = """<?xml version="1.0" ?>
+<report name="Kover Gradle Plugin XML report for :">
+<package name="com/example/ui">
+<class name="com/example/ui/LabelsKt" sourcefilename="Labels.kt">
+<method name="statusLabel" desc="()V"><counter type="INSTRUCTION" missed="6" covered="4"/></method>
+</class>
+<sourcefile name="Labels.kt">
+<line nr="8" mi="6" ci="4" mb="4" cb="0"/>
+<line nr="9" mi="2" ci="0" mb="0" cb="0"/>
+<line nr="10" mi="0" ci="3" mb="0" cb="0"/>
+<counter type="INSTRUCTION" missed="8" covered="7"/>
+</sourcefile>
+</package>
+<package name="">
+<sourcefile name="Main.kt"><line nr="1" mi="0" ci="2" mb="0" cb="0"/></sourcefile>
+</package>
+</report>
+"""
+
+
+def test_kover_lines_are_keyed_by_package_path_and_count_instructions():
+    assert parse_jacoco_lines(_KOVER) == {
+        "com/example/ui/Labels.kt": {8: (4, 10), 9: (0, 2), 10: (3, 3)},
+        "Main.kt": {1: (2, 2)},
+    }
+
+
+def test_kover_lines_score_a_kotlin_function_by_its_line_range():
+    bundle = CoverageBundle(lcov=parse_jacoco_lines(_KOVER))
+    labels = function(
+        language="kotlin",
+        path="shared/src/commonMain/kotlin/com/example/ui/Labels.kt",
+        start_line=8,
+        end_line=9,
+    )
+    assert bundle.percent_for(labels) == 100.0 * 4 / 12
+    assert bundle.percent_for(function(language="kotlin", path="Other.kt")) is None
+
+
+def test_load_bundle_reads_kover_reports_from_every_gradle_module(tmp_path):
+    for relative in ("build", "shared/build"):
+        report = tmp_path / relative / "reports" / "kover" / "report.xml"
+        report.parent.mkdir(parents=True)
+        report.write_text(_KOVER, encoding="utf-8")
+    bundle = load_bundle(tmp_path)
+    assert bundle.lcov["com/example/ui/Labels.kt"][10] == (3, 3)
+
+
+def test_a_truncated_kover_report_is_skipped(tmp_path):
+    report = tmp_path / "build" / "reports" / "kover" / "report.xml"
+    report.parent.mkdir(parents=True)
+    report.write_text("<report><package", encoding="utf-8")
+    assert load_bundle(tmp_path).lcov == {}
+
+

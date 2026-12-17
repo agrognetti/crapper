@@ -45,7 +45,7 @@ and prints a report sorted worst first.
 
 Languages: Clojure (.clj .cljc .cljs .bb), Java (.java), Go (.go),
 TypeScript and JavaScript (.ts .tsx .mts .cts .js .jsx .mjs .cjs),
-Rust (.rs), Python (.py), Swift (.swift).
+Rust (.rs), Python (.py), Swift (.swift), Kotlin (.kt).
 
 Options:
   -h, --help                    Print this help and exit.
@@ -79,6 +79,7 @@ Coverage, when it is produced:
   Python       coverage.py LCOV, via pytest or unittest, per project
   Swift        swift test --enable-code-coverage, then llvm-cov JSON;
                or xcodebuild test and xcrun xccov view --report --json
+  Kotlin       Kover through a Gradle init script, per settings.gradle(.kts)
 
 uml-viewer joins .metrics/crap.edn on :namespace and :name.
   Clojure      the ns, and the defn name
@@ -88,6 +89,7 @@ uml-viewer joins .metrics/crap.edn on :namespace and :name.
   Rust         crate::module, or crate::module::Type for methods
   Python       dotted module path, or module.Class for methods
   Swift        the module, or Module.Type for methods and properties
+  Kotlin       package.Class, and the function name
 """
 
 
@@ -264,7 +266,8 @@ def _changed_source(root: Path) -> list[Path]:
     return [
         path
         for path in _changed_files(root)
-        if language_of(path) is not None and not is_test_file(path)
+        if language_of(path) is not None
+        and not is_test_file(path.relative_to(root.resolve()))
     ]
 
 

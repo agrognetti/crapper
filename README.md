@@ -1,6 +1,6 @@
 # crapper
 
-CRAP scores for Clojure, Java, Go, TypeScript, Rust, Python, and Swift. One run detects the language of each source file, applies that language's complexity and coverage rules, and writes the snapshot [uml-viewer](https://github.com/unclebob/uml-viewer) already reads.
+CRAP scores for Clojure, Java, Go, TypeScript, Rust, Python, Swift, and Kotlin. One run detects the language of each source file, applies that language's complexity and coverage rules, and writes the snapshot [uml-viewer](https://github.com/unclebob/uml-viewer) already reads.
 
 The formula is the one from [crap4clj](https://github.com/unclebob/crap4clj), [crap4java](https://github.com/unclebob/crap4java), and [crap4go](https://github.com/unclebob/crap4go):
 
@@ -53,6 +53,7 @@ uml-viewer groups entries by `:namespace` and joins each operation on `:name`. `
 | Rust | `crate::module`, or `crate::module::Type` | the function or method name |
 | Python | the dotted module path, or `module.Class` | the function or method name |
 | Swift | the module, or `Module.Type` | the function, method, initializer, subscript, or property |
+| Kotlin | `package.Class`, or `package.Outer.Inner`; the module path when the file has no package | the function name |
 
 Rename or move is a new entry. There is no identity matching across runs.
 
@@ -88,6 +89,7 @@ By default a run deletes the previous report for each language it is about to me
 | TypeScript | `npm run coverage`, or Vitest `--coverage`, or `npx c8 ... npm test` | `coverage/lcov.info` or `target/coverage/typescript/lcov.info` |
 | Rust | `cargo llvm-cov` or `cargo tarpaulin`, per Cargo package | `target/coverage/rust/lcov.info` |
 | Python | `coverage run` with pytest or unittest, then `coverage lcov` | `target/coverage/python/lcov.info` |
+| Kotlin | `./gradlew --init-script ... koverXmlReport` (Kover 0.9.11) in each directory with a `settings.gradle(.kts)` | `build/reports/kover/report.xml` of the root and of each module |
 | Swift | `swift test --enable-code-coverage`, then `llvm-cov export` (JSON by default); or `xcodebuild test -enableCodeCoverage YES` and `xcrun xccov view --report --json` | `target/coverage/swift/**/*.json` |
 
 A missing tool or a failed test run scores that language at 0% and still writes the snapshot. Pass `--coverage-command` to replace those defaults with one command of your own. `--no-coverage` is the run that leaves coverage and CRAP as N/A.
@@ -95,6 +97,12 @@ A missing tool or a failed test run scores that language at 0% and still writes 
 Swift coverage is region coverage. llvm-cov code regions count; branch, gap, skipped, and expansion regions do not. A report with no function regions uses segments that carry a count. An xccov report joins a function on `lineNumber` and uses `coveredLines` / `executableLines`. A path in the report may be absolute; the file is matched by suffix, as the other languages are.
 
 Each llvm-cov region is `(start_line, end_line, count)` on `SwiftFile.regions`. `SwiftFile.line_covered(line)` is true when the innermost region containing that line has a count greater than zero. A nested region with count zero leaves its lines uncovered, and a line in no region is uncovered. A segment is one line, so its start and end are the same. CRAP still counts each region once, and only when its start line lies in the function. An xccov summary stays `(line, covered, executable)` and is not a region, so `line_covered` does not read it.
+
+Kotlin (`.kt`) counts `if`, each `when` branch (including `else`), `for`, `while`, `do`, `catch`, `&&` / `||`, `?:`, and the safe call `?.`. The force unwrap `!!` is not a decision. Functions with a body are entries, including extension, `suspend`, `@Composable`, object, and companion functions; `expect`, abstract, and interface signatures are not. A local function, lambda, accessor, constructor, `init` block, or anonymous object counts inside its owner. `*Test.kt`, `*Tests.kt`, source sets such as `src/commonTest` and `src/iosTest`, and `.kts` scripts are skipped.
+
+The Kotlin grammar cannot read an annotation in front of a function type (`content: @Composable () -> Unit`), so those annotations are blanked before parsing. When a file still has a part tree-sitter cannot read, crapper says so on stderr: its scores may be too low.
+
+Kotlin coverage runs Kover through a Gradle init script, so the build is not edited. It reads Kover's XML by line, because Kover's methods carry no line number. Instruction coverage is the unit, as in Java. Kover measures code that runs on the JVM, so Kotlin/Native code such as `*.ios.kt` scores 0%.
 
 ## Swift coverage on a Mac
 

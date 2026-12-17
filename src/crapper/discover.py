@@ -21,6 +21,7 @@ EXTENSIONS = {
     ".rs": "rust",
     ".py": "python",
     ".swift": "swift",
+    ".kt": "kotlin",
 }
 
 SKIP_DIRS = {
@@ -43,6 +44,8 @@ SKIP_DIRS = {
     ".clj-kondo",
     ".build",
     ".swiftpm",
+    "Pods",
+    "Carthage",
     "DerivedData",
 }
 
@@ -88,6 +91,15 @@ def _swift_test(file_path: Path) -> bool:
     return any(part.endswith("Tests") for part in file_path.parts)
 
 
+def _kotlin_test_source_set(parts: tuple[str, ...]) -> bool:
+    """`src/commonTest`, `src/iosTest`, `src/androidUnitTest`, and the like."""
+
+    return any(
+        parent == "src" and child.endswith("Test")
+        for parent, child in zip(parts, parts[1:])
+    )
+
+
 def is_test_file(path: str | Path) -> bool:
     file_path = Path(path)
     name = file_path.name
@@ -101,7 +113,9 @@ def is_test_file(path: str | Path) -> bool:
         return True
     if name.endswith("_test.py") or (name.startswith("test_") and name.endswith(".py")):
         return True
-    if _swift_test(file_path):
+    if name.endswith(("Test.kt", "Tests.kt", "Test.swift")):
+        return True
+    if _swift_test(file_path) or _kotlin_test_source_set(file_path.parts):
         return True
     return any(part in TEST_DIRS for part in file_path.parts)
 
@@ -118,7 +132,7 @@ def _walk(root: Path) -> list[Path]:
         ]
         for name in filenames:
             path = Path(dirpath) / name
-            if language_of(path) is None or is_test_file(path):
+            if language_of(path) is None or is_test_file(path.relative_to(root)):
                 continue
             found.append(path)
     return found

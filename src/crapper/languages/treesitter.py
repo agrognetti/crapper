@@ -1,5 +1,6 @@
-"""Shared tree-sitter helpers for Java, Go, TypeScript, Rust, Python, and Swift."""
+"""Shared tree-sitter helpers for Java, Go, TypeScript, Rust, Python, Kotlin, and Swift."""
 
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -16,6 +17,21 @@ def parse(source: str, language: str):
     data = source.encode("utf-8")
     tree = parser_for(language).parse(data)
     return data, tree
+
+
+def warn_if_incomplete(tree, path: str) -> None:
+    """Say so when the grammar gave up on part of a file.
+
+    tree-sitter recovers by wrapping what it cannot read in ERROR nodes, and a
+    function inside one can come out with a lower complexity or not at all.
+    """
+
+    if tree.root_node.has_error:
+        print(
+            f"{path}: tree-sitter could not parse part of this file; "
+            "scores may be too low.",
+            file=sys.stderr,
+        )
 
 
 def node_text(data: bytes, node) -> str:
@@ -117,3 +133,21 @@ def binary_logic(node) -> bool:
     return node.type == "binary_expression" and any(
         child.type in {"&&", "||"} for child in node.children
     )
+
+
+def module_namespace(path: str, suffix: str) -> str:
+    """Dotted module path of a source file: `src/` and the extension dropped."""
+
+    relative = strip_src(strip_root(path.replace("\\", "/"), None))
+    if relative.endswith(suffix):
+        relative = relative[: -len(suffix)]
+    return relative.replace("/", ".")
+
+
+def has_ancestor(node, types) -> bool:
+    current = node.parent
+    while current is not None:
+        if current.type in types:
+            return True
+        current = current.parent
+    return False

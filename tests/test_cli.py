@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from crapper.cli import GitError, _changed_files, _positionals, _take, main, parse_args, run
-from crapper.discover import is_test_file, language_of
+from crapper.discover import is_test_file, iter_source_files, language_of
 
 
 def test_language_detection():
@@ -415,3 +415,49 @@ def test_main_exits_with_the_status(monkeypatch):
         assert exc.code == 4
     else:
         raise AssertionError("main did not exit")
+
+
+def test_kotlin_and_swift_files_are_sources_and_their_tests_are_not():
+    assert language_of("Main.kt") == "kotlin"
+    assert language_of("ContentView.swift") == "swift"
+    assert language_of("build.gradle.kts") is None
+    for test in (
+        "FooTest.kt",
+        "FooTests.kt",
+        "FooTests.swift",
+        "FooTest.swift",
+        "shared/src/commonTest/kotlin/A.kt",
+        "shared/src/iosTest/kotlin/A.kt",
+        "shared/src/androidUnitTest/kotlin/A.kt",
+        "shared/src/androidHostTest/kotlin/A.kt",
+        "iosApp/iosAppTests/A.swift",
+        "iosApp/iosAppUITests/A.swift",
+    ):
+        assert is_test_file(test) is True, test
+    for source in (
+        "shared/src/commonMain/kotlin/A.kt",
+        "shared/src/androidMain/kotlin/Latest.kt",
+        "iosApp/iosApp/ContentView.swift",
+        "iosApp/Tests/Helper.kt",
+    ):
+        assert is_test_file(source) is False, source
+
+
+def test_test_targets_are_judged_below_the_project_not_by_where_it_lives(tmp_path):
+    app = tmp_path / "UnitTests" / "app" / "iosApp" / "View.swift"
+    app.parent.mkdir(parents=True)
+    app.write_text("func f() {}\n", encoding="utf-8")
+    assert iter_source_files([tmp_path / "UnitTests" / "app"]) == [app.resolve()]
+    target = tmp_path / "UnitTests" / "app" / "iosAppTests" / "ViewTests.swift"
+    target.parent.mkdir(parents=True)
+    target.write_text("func g() {}\n", encoding="utf-8")
+    assert iter_source_files([tmp_path / "UnitTests" / "app"]) == [app.resolve()]
+
+
+def test_help_names_the_namespace_of_every_language(capsys):
+    from crapper.cli import run
+
+    run(["--help"])
+    tail = capsys.readouterr().out.split("uml-viewer joins")[1]
+    for language in ("Clojure", "Java", "Go", "TypeScript", "Rust", "Python", "Kotlin", "Swift"):
+        assert language in tail

@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from crapper.model import Function
-from crapper.runners import nearest_marker
+from crapper.runners import kover_reports, nearest_marker
 
 _SPAN = re.compile(
     r'<span[^>]*title="(\d+) out of (\d+) forms covered"[^>]*>\s*(\d+)&nbsp;'
@@ -767,6 +767,29 @@ def parse_jacoco_index(text: str) -> dict[str, list[JacocoMethod]]:
     return found
 
 
+def parse_jacoco_lines(text: str) -> dict[str, dict[int, tuple[int, int]]]:
+    """Instruction hits per line, keyed by `package/File.kt`.
+
+    Kover writes JaCoCo's XML, but its methods carry no line number, so a
+    function is scored by the lines it spans instead of by name. Instructions
+    are the unit, as in the Java counter.
+    """
+
+    root = ET.fromstring(_DOCTYPE.sub("", text))
+    found: dict[str, dict[int, tuple[int, int]]] = {}
+    for package in root.iter("package"):
+        directory = package.get("name", "")
+        for source in package.findall("sourcefile"):
+            name = source.get("name", "")
+            lines: dict[int, tuple[int, int]] = {}
+            for line in source.findall("line"):
+                missed = int(line.get("mi") or "0")
+                covered = int(line.get("ci") or "0")
+                lines[int(line.get("nr") or "0")] = (covered, missed + covered)
+            found[f"{directory}/{name}" if directory else name] = lines
+    return found
+
+
 @dataclass
 class CoverageBundle:
     lcov: dict[str, dict[int, tuple[int, int]]] = field(default_factory=dict)
@@ -864,6 +887,16 @@ def _go_report_paths(root: Path) -> list[Path]:
     return paths
 
 
+def _merge_kover(root: Path) -> dict[str, dict[int, tuple[int, int]]]:
+    merged: dict[str, dict[int, tuple[int, int]]] = {}
+    for text in _merge_texts(kover_reports(root)):
+        try:
+            merged.update(parse_jacoco_lines(text))
+        except ET.ParseError:
+            continue
+    return merged
+
+
 def _merge_go(root: Path) -> dict[str, list[tuple[int, int, int, int]]]:
     paths = _go_report_paths(root)
     merged: dict[str, list[tuple[int, int, int, int]]] = {}
@@ -923,8 +956,10 @@ def _merge_swift(root: Path) -> dict[str, SwiftFile]:
 def load_bundle(root: Path) -> CoverageBundle:
     go_profile = _merge_go(root)
     jacoco = _merge_jacoco(root)
+    lcov = _merge_lcov(root)
+    lcov.update(_merge_kover(root))
     return CoverageBundle(
-        lcov=_merge_lcov(root),
+        lcov=lcov,
         go_profile=go_profile or None,
         jacoco=jacoco or None,
         form_html=_merge_forms(root),

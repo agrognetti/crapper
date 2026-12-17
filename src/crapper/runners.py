@@ -75,7 +75,7 @@ def _remove_file(path: Path) -> None:
         path.unlink()
 
 
-_COVERAGE_DIRS = {"typescript", "rust", "go", "python"}
+_COVERAGE_DIRS = {"typescript", "rust", "go", "python", "swift", "kotlin"}
 
 
 def _outside_language_dirs(coverage: Path, path: Path) -> bool:
@@ -410,6 +410,59 @@ def rust_coverage_command(kind: str, report: Path) -> list[str]:
     if kind == "llvm-cov":
         return ["cargo", "llvm-cov", "--lcov", "--output-path", str(report)]
     return ["cargo", "tarpaulin", "--out", "Lcov", "--output-dir", str(report.parent)]
+
+
+def kover_reports(root: Path) -> list[Path]:
+    """Kover's XML reports: the root one and one per Gradle module."""
+
+    paths: list[Path] = []
+    for module in ("build", "*/build", "*/*/build"):
+        paths.extend(root.glob(f"{module}/reports/kover/report.xml"))
+    return paths
+
+
+_KOVER_VERSION = "0.9.11"
+# Applied from outside the build, so a project needs no Kover of its own. The
+# root report merges every module that Kover could instrument.
+_KOVER_INIT = f"""\
+import kotlinx.kover.gradle.plugin.KoverGradlePlugin
+
+initscript {{
+    repositories {{
+        mavenCentral()
+        gradlePluginPortal()
+    }}
+    dependencies {{
+        classpath "org.jetbrains.kotlinx:kover-gradle-plugin:{_KOVER_VERSION}"
+    }}
+}}
+
+allprojects {{
+    apply plugin: KoverGradlePlugin
+}}
+
+rootProject {{
+    afterEvaluate {{
+        subprojects.each {{ sub ->
+            dependencies.add("kover", sub)
+        }}
+    }}
+}}
+"""
+
+
+def kotlin_modules(root: Path, files: list[Path]) -> list[Path]:
+    root = root.resolve()
+    found: set[Path] = set()
+    for marker in ("settings.gradle.kts", "settings.gradle"):
+        found.update(module.resolve() for module in _modules_with(files, ".kt", marker, root))
+    return sorted(found)
+
+
+def kover_command(module: Path, script: Path) -> list[str]:
+    wrapper = module / "gradlew"
+    tool = str(wrapper) if wrapper.is_file() else "gradle"
+    return [tool, "--init-script", str(script), "koverXmlReport"]
 
 
 def _languages_in(files: list[Path]) -> set[str]:
@@ -869,6 +922,27 @@ def _cover_swift(root: Path, files: list[Path]) -> None:
         _cover_xcode(root, project)
 
 
+def _cover_kotlin(root: Path, files: list[Path]) -> None:
+    modules = kotlin_modules(root, files)
+    if not modules:
+        _warn(
+            "No settings.gradle; skipping Kotlin coverage. "
+            "Pass --coverage-command for another build."
+        )
+        return
+    script = root / "target" / "coverage" / "kotlin" / "kover.init.gradle"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text(_KOVER_INIT, encoding="utf-8")
+    for module in modules:
+        for stale in kover_reports(module):
+            stale.unlink()
+        code = run_shell(kover_command(module, script), module)
+        if not kover_reports(module):
+            _warn(f"Kotlin coverage exited {code} in {module}. Kotlin coverage will score 0%.")
+        elif code != 0:
+            _warn(f"Kotlin coverage exited {code} in {module}. A report was still written.")
+
+
 def _cover_clojure_files(root: Path, _files: list[Path]) -> None:
     _cover_clojure(root)
 
@@ -898,12 +972,13 @@ _COVERERS = {
     "python": _cover_python,
     "rust": _cover_rust,
     "swift": _cover_swift,
+    "kotlin": _cover_kotlin,
 }
 
 
 def _cover_present(root: Path, files: list[Path]) -> None:
     languages = _languages_in(files)
-    for language in ("clojure", "java", "go", "typescript", "python", "rust", "swift"):
+    for language in ("clojure", "java", "go", "typescript", "python", "rust", "swift", "kotlin"):
         if language in languages:
             _COVERERS[language](root, files)
 
