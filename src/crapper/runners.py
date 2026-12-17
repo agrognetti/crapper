@@ -7,6 +7,7 @@ tool, or a failed run, scores its functions at 0%.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -807,9 +808,45 @@ def xcode_schemes(project: Path) -> list[str]:
     return sorted(path.stem for path in schemes.glob("*.xcscheme"))
 
 
-def xcode_test_command(project: Path, scheme: str, result: Path) -> list[str]:
+_SIMULATOR = re.compile(r"^\s+(iPhone[^()]*?)\s+\(([0-9A-Fa-f-]{8,})\)\s+\(")
+_RUNTIME = re.compile(r"^-- (?:iOS )?([0-9.]+) --")
+
+
+def simulator_destination() -> str | None:
+    """The newest available iPhone simulator, by id, so a name cannot match twice.
+
+    Without a destination `xcodebuild test` builds for a device and asks for a
+    development team to sign with.
+    """
+
+    try:
+        listing = subprocess.run(
+            ["xcrun", "simctl", "list", "devices", "available"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if listing.returncode != 0:
+        return None
+    best: tuple[tuple[int, ...], str] | None = None
+    runtime: tuple[int, ...] = ()
+    for line in listing.stdout.splitlines():
+        header = _RUNTIME.match(line)
+        if header:
+            runtime = tuple(int(part) for part in header.group(1).split("."))
+            continue
+        device = _SIMULATOR.match(line)
+        if device and (best is None or runtime >= best[0]):
+            best = (runtime, device.group(2))
+    return f"platform=iOS Simulator,id={best[1]}" if best else None
+
+
+def xcode_test_command(
+    project: Path, scheme: str, result: Path, destination: str | None = None
+) -> list[str]:
     flag = "-workspace" if project.suffix == ".xcworkspace" else "-project"
-    return [
+    command = [
         "xcodebuild",
         "test",
         flag,
@@ -818,9 +855,10 @@ def xcode_test_command(project: Path, scheme: str, result: Path) -> list[str]:
         scheme,
         "-enableCodeCoverage",
         "YES",
-        "-resultBundlePath",
-        str(result),
     ]
+    if destination:
+        command.extend(["-destination", destination])
+    return [*command, "-resultBundlePath", str(result)]
 
 
 def _redirect(command: list[str], cwd: Path, destination: Path):
@@ -901,10 +939,14 @@ def _cover_xcode(root: Path, project: Path) -> None:
     if not schemes:
         _warn(f"No shared Xcode scheme in {project}. Swift coverage will score 0%.")
         return
+    destination = simulator_destination()
+    if destination is None:
+        _warn(f"No iOS simulator is available. Swift coverage will score 0% for {project.name}.")
+        return
     result = exported.parent / "Test.xcresult"
     if result.exists():
         shutil.rmtree(result)
-    code = run_shell(xcode_test_command(project, schemes[0], result), project.parent)
+    code = run_shell(xcode_test_command(project, schemes[0], result, destination), project.parent)
     if code != 0:
         _warn(f"Xcode coverage exited {code} in {project}. Swift coverage will score 0%.")
         return

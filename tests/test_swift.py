@@ -7,7 +7,14 @@ from crapper.cli import run
 from crapper.coverage import SwiftFile, parse_swift_coverage
 from crapper.discover import is_test_file, iter_source_files
 from crapper.languages.swift import functions_in_source
-from crapper.runners import llvm_cov_tool, run_coverage, swift_export_command, swift_test_binary
+from crapper.runners import (
+    llvm_cov_tool,
+    run_coverage,
+    simulator_destination,
+    swift_export_command,
+    swift_test_binary,
+    xcode_test_command,
+)
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "swift"
 _BOX = (_FIXTURES / "Box.swift").read_text(encoding="utf-8")
@@ -720,6 +727,7 @@ def test_an_xcode_app_exports_an_xccov_report(tmp_path, monkeypatch):
     )
     monkeypatch.setattr("crapper.runners.run_shell", shell)
     monkeypatch.setattr("crapper.runners.write_command_output", export)
+    monkeypatch.setattr("crapper.runners.simulator_destination", lambda: "platform=iOS Simulator,id=X")
     assert run_coverage(tmp_path, [source], None) == 0
     assert len(commands) == 1
     command = commands[0]
@@ -733,8 +741,9 @@ def test_an_xcode_app_exports_an_xccov_report(tmp_path, monkeypatch):
         "-enableCodeCoverage",
         "YES",
     ]
-    assert command[8] == "-resultBundlePath"
-    result = Path(command[9])
+    assert command[8:10] == ["-destination", "platform=iOS Simulator,id=X"]
+    assert command[10] == "-resultBundlePath"
+    result = Path(command[11])
     assert result.name == "Test.xcresult"
     assert "target/coverage/swift" in result.as_posix()
     assert exports == [["xcrun", "xccov", "view", "--report", "--json", str(result)]]
@@ -754,6 +763,7 @@ def test_a_package_and_an_app_outside_it_are_both_measured(tmp_path, monkeypatch
         "crapper.runners.run_shell",
         lambda command, cwd: commands.append(command[0]) or 1,
     )
+    monkeypatch.setattr("crapper.runners.simulator_destination", lambda: "platform=iOS Simulator,id=X")
     run_coverage(tmp_path, [package_source, app_source], None)
     assert commands == ["swift", "xcodebuild"]
 
@@ -1314,3 +1324,63 @@ def test_xccov_report_joins_on_the_function_line(tmp_path):
     text = _snapshot(tmp_path)
     assert ':name "choose", :namespace "Demo", :complexity 2, :coverage 50.0, :crap 2.5' in text
     assert ':name "open", :namespace "Demo.Box", :complexity 1, :coverage 100.0, :crap 1.0' in text
+
+
+_SIMULATORS = (
+    "== Devices ==\n"
+    "-- iOS 18.6 --\n"
+    "    iPhone 16 (AAAA1111-0000-0000-0000-000000000001) (Shutdown)\n"
+    "    iPad Air 13-inch (M3) (CCCC1111-0000-0000-0000-000000000003) (Shutdown)\n"
+    "-- iOS 26.0 --\n"
+    "    iPhone 17 Pro (BBBB1111-0000-0000-0000-000000000002) (Shutdown)\n"
+    "    iPad (A16) (DDDD1111-0000-0000-0000-000000000004) (Shutdown)\n"
+)
+
+
+class _Listing:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout = stdout
+        self.returncode = returncode
+
+
+def test_the_destination_is_the_newest_available_iphone_by_id(monkeypatch):
+    monkeypatch.setattr("crapper.runners.subprocess.run", lambda *a, **k: _Listing(_SIMULATORS))
+    assert simulator_destination() == "platform=iOS Simulator,id=BBBB1111-0000-0000-0000-000000000002"
+
+
+def test_there_is_no_destination_without_an_iphone_simulator(monkeypatch):
+    monkeypatch.setattr(
+        "crapper.runners.subprocess.run",
+        lambda *a, **k: _Listing("== Devices ==\n-- iOS 18.6 --\n    iPad Air (CCCC) (Shutdown)\n"),
+    )
+    assert simulator_destination() is None
+    monkeypatch.setattr("crapper.runners.subprocess.run", lambda *a, **k: _Listing("", 1))
+    assert simulator_destination() is None
+    monkeypatch.setattr("crapper.runners.subprocess.run", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
+    assert simulator_destination() is None
+
+
+def test_an_xcode_command_names_its_destination_in_one_argument(tmp_path):
+    command = xcode_test_command(
+        tmp_path / "App.xcodeproj", "App", tmp_path / "r.xcresult", "platform=iOS Simulator,id=X"
+    )
+    assert command[command.index("-destination") + 1] == "platform=iOS Simulator,id=X"
+    assert xcode_test_command(tmp_path / "App.xcodeproj", "App", tmp_path / "r.xcresult")[-2:] == [
+        "-resultBundlePath",
+        str(tmp_path / "r.xcresult"),
+    ]
+
+
+def test_an_xcode_app_without_a_simulator_scores_zero(tmp_path, monkeypatch, capsys):
+    _plant(tmp_path, "App.xcodeproj/xcshareddata/xcschemes/App.xcscheme", "<Scheme/>\n")
+    source = _plant(tmp_path, "App/ContentView.swift", "func body() {}\n")
+    commands = []
+    monkeypatch.setattr(
+        "crapper.runners.shutil.which",
+        lambda name: "/usr/bin/xcodebuild" if name == "xcodebuild" else None,
+    )
+    monkeypatch.setattr("crapper.runners.simulator_destination", lambda: None)
+    monkeypatch.setattr("crapper.runners.run_shell", lambda command, cwd: commands.append(command) or 0)
+    run_coverage(tmp_path, [source], None)
+    assert commands == []
+    assert "No iOS simulator" in capsys.readouterr().err
