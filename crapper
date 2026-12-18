@@ -2,8 +2,30 @@
 # Run the CRAP tool, creating a local virtualenv on first use.
 ROOT=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 PY="$ROOT/.venv/bin/python"
+
+# The tool needs Python 3.11 or newer; the first such Python on the PATH is used.
+is_311() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; }
+
+if [ -x "$PY" ] && ! is_311 "$PY"; then
+  echo "$ROOT/.venv was made with a Python older than 3.11. Delete it and run again." >&2
+  exit 1
+fi
 if [ ! -x "$PY" ]; then
-  python3 -m venv "$ROOT/.venv"
-  "$ROOT/.venv/bin/pip" install -e "$ROOT"
+  BASE=
+  for candidate in python3.12 python3.13 python3.11 python3.14 python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && is_311 "$candidate"; then
+      BASE=$candidate
+      break
+    fi
+  done
+  if [ -z "$BASE" ]; then
+    echo "crapper needs Python 3.11 or newer, and none is on the PATH." >&2
+    exit 1
+  fi
+  "$BASE" -m venv "$ROOT/.venv" || exit 1
+  if ! "$ROOT/.venv/bin/pip" install -e "$ROOT"; then
+    rm -rf "$ROOT/.venv"
+    exit 1
+  fi
 fi
 exec "$PY" -m crapper "$@"
